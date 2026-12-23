@@ -674,34 +674,14 @@ function rocket() {
   const low = Math.min(...m.V.map(p => p[1])); m.V = m.V.map(p => [p[0], p[1] - low, p[2]]); return m;
 }
 
-// ---------- files ----------
+// ---------- saved models ----------
 const pack = m => ({ v: m.V.flat().map(x => +x.toFixed(5)), f: m.F, c: [...m.C].map(([k, s]) => [...ends(k), s]), k: [...m.S] });
 function unpack(o) {
   const V = []; for (let i = 0; i + 2 < o.v.length; i += 3) V.push([+o.v[i], +o.v[i + 1], +o.v[i + 2]]);
-  if (V.some(p => !p.every(Number.isFinite)) || !Array.isArray(o.f) || o.f.some(f => f.some(v => !(v >= 0 && v < V.length)))) fail('That file is damaged.');
+  if (V.some(p => !p.every(Number.isFinite)) || !Array.isArray(o.f) || o.f.some(f => f.some(v => !(v >= 0 && v < V.length)))) fail('That saved model is damaged.');
   return finish(V, o.f, new Map((o.c || []).map(([a, b, s]) => [ek(a, b), +s])), new Map(o.k || []), 'vertex').m;
 }
-function toOBJ(m) { return '# Catmull-Clark modeler\n' + m.V.map(p => 'v ' + p.map(x => +x.toFixed(5)).join(' ')).join('\n') + '\n' + m.F.map(f => 'f ' + f.map(v => v + 1).join(' ')).join('\n') + '\n'; }
-function fromOBJ(text) {
-  const V = [], F = [];
-  for (const line of text.split(/\r?\n/)) {
-    const w = line.trim().split(/\s+/);
-    if (w[0] === 'v') V.push([+w[1], +w[2], +w[3]]);
-    else if (w[0] === 'f') F.push(w.slice(1).map(x => { const i = parseInt(x); return i < 0 ? V.length + i : i - 1; }));
-  }
-  if (!F.length) fail('No faces were found in that file.');
-  return unpack({ v: V.flat(), f: F });
-}
-function toSTL(m, size) { // binary, millimetres, z up
-  const lo = m.V[0].slice(), hi = lo.slice();
-  for (const p of m.V) for (let i = 0; i < 3; i++) { lo[i] = Math.min(lo[i], p[i]); hi[i] = Math.max(hi[i], p[i]); }
-  const s = size / Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]), P = m.V.map(p => [p[0] * s, -p[2] * s, (p[1] - lo[1]) * s]), T = [];
-  for (const f of m.F) for (const t of triangulate(m.V, f)) T.push(t.map(i => P[f[i]]));
-  const d = new DataView(new ArrayBuffer(84 + 50 * T.length)); d.setUint32(80, T.length, true);
-  T.forEach((t, i) => { let o = 84 + 50 * i; for (const p of [unit(cross(sub(t[1], t[0]), sub(t[2], t[0]))), ...t]) for (const x of p) { d.setFloat32(o, x, true); o += 4; } });
-  return d.buffer;
-}
 
-return { ek, ends, add, sub, mul, dot, cross, len, unit, mix, mean, mesh, topo, normal, centre, lift, extrudeEdges, bevel, ring, loopCut, connect, splitFaces, dissolve, remove, merge, fill, bridge, holes, duplicate, flip, join, relax, flatten, symmetrize, mirrorMap, edgeLoop, vertsOf, convert, islands, triangulate, plan, evaluate, shade, subdivided, loadWasm, surface, hasWasm: () => !!wasm, shapes: { cube, ball, cylinder, plane, torus, mug, jack, rocket }, pack, unpack, toOBJ, fromOBJ, toSTL };
+return { ek, ends, add, sub, mul, dot, cross, len, unit, mix, mean, mesh, topo, normal, centre, lift, extrudeEdges, bevel, ring, loopCut, connect, splitFaces, dissolve, remove, merge, fill, bridge, holes, duplicate, flip, join, relax, flatten, symmetrize, mirrorMap, edgeLoop, vertsOf, convert, islands, triangulate, plan, evaluate, shade, subdivided, loadWasm, surface, hasWasm: () => !!wasm, shapes: { cube, ball, cylinder, plane, torus, mug, jack, rocket }, pack, unpack };
 })();
 if (typeof module !== 'undefined') module.exports = M3D;

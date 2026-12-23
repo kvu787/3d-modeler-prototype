@@ -1,4 +1,4 @@
-// Touch interface, WebGL drawing, selection, handles, history and files. Geometry lives in mesh.js.
+// Touch interface, WebGL drawing, selection, handles, history and saved models. Geometry lives in mesh.js.
 {
 const M = M3D, { ek, ends, add, sub, mul, dot, cross, len, unit, mix, mean } = M;
 const $ = id => document.getElementById(id), stage = $('stage'), glc = $('gl'), over = $('over'), g2 = over.getContext('2d');
@@ -456,11 +456,11 @@ function view() { clearTimeout(vt); vt = setTimeout(() => store.set('subd-draft'
 addEventListener('pagehide', () => store.set('subd-draft', snapshot())); document.addEventListener('visibilitychange', () => { if (document.hidden) store.set('subd-draft', snapshot()); });
 function open(m, name, id = null, isSaved = false) { endOp(); mesh = m; sel = new Set(); docId = id; docName = name; hist = []; hi = -1; opt.sym = opt.sym && M.mirrorMap(m).every(x => x >= 0); rebuild(); commit(); saved = isSaved; ui(); frame(); }
 // Replacing unsaved work asks once, inside the page.
-let sure = null; function careful(b, go) { if (saved || hist.length < 2 || sure === b) { sure = null; $('dfile').close(); go(); } else { sure = b; toast2('Unsaved changes will be lost. Tap again to continue, or save first.'); } }
+let sure = null; function careful(b, go) { if (saved || hist.length < 2 || sure === b) { sure = null; $('dmodels').close(); go(); } else { sure = b; toast2('Unsaved changes will be lost. Tap again to continue, or save first.'); } }
 const toast2 = s => $('where').textContent = s;
 let db = null; const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const whereText = () => db ? 'Saved models are kept with this page, so they open on any device you use.' : 'Saved models stay on this device.';
-if (self.claude?.use) claude.use('db').then(d => { db = d; if ($('dfile').open) list(); }).catch(() => {});
+if (self.claude?.use) claude.use('db').then(d => { db = d; if ($('dmodels').open) list(); }).catch(() => {});
 async function all() {
   const out = Object.entries(store.get('subd-models') || {}).map(([id, d]) => ({ id, ...d, local: true }));
   if (db) { const s = await Promise.race([db.collection('models').get(), new Promise((_, n) => setTimeout(() => n(new Error('slow')), 10000))]); for (const d of s.docs) { const x = d.data(), i = out.findIndex(o => o.id === d.id); if (i >= 0) out.splice(i, 1); out.push({ id: d.id, ...x }); } }
@@ -484,31 +484,16 @@ async function save(copy) {
   toast2('Saving…'); let ok = false, note = '';
   if (db) try { await db.doc('models/' + id).set(d); ok = true; } catch { note = ' It is on this device only, because the online save failed.'; }
   if (!ok) { const l = store.get('subd-models') || {}; l[id] = d; ok = store.set('subd-models', l); }
-  busy = false; if (ok) { docId = id; docName = name; if (hist[hi] === at) saved = true; draft(); bar(); await list(); toast2(`Saved “${name}”.` + note); } else toast2('This could not be saved. Export a project file so you do not lose it.');
+  busy = false; if (ok) { docId = id; docName = name; if (hist[hi] === at) saved = true; draft(); bar(); await list(); toast2(`Saved “${name}”.` + note); } else toast2('This could not be saved. Your work is still open, so keep this page open and try again.');
 }
-$('menu').onclick = () => { endOp(); sure = null; $('fname').value = docName; $('dfile').showModal(); list(); };
+$('menu').onclick = () => { endOp(); sure = null; $('fname').value = docName; $('dmodels').showModal(); list(); };
 $('save').onclick = () => save(false); $('savecopy').onclick = () => save(true);
 const shapes = f => Object.entries(STARTS).map(([k, n]) => { const b = document.createElement('button'); b.textContent = n; b.onclick = () => f(k, n); return b; });
 $('starts').append(...shapes((k, n) => careful(k, () => open(M.shapes[k](), n))));
 $('adds').append(...shapes(k => { $('dadd').close(); sel.clear(); run('Add', [], m => { const s = M.shapes[k](), t = opt.sym ? [0, cam.target[1], cam.target[2]] : cam.target, lo = s.V.reduce((a, p) => Math.min(a, p[1]), 9), c = lo >= 0 ? .9 : 0; s.V = s.V.map(p => add(mul([p[0], p[1] - c, p[2]], .5), t)); return M.join(m, s); }); toast('Drag the arrows to place it.'); }));
 
-async function give(filename, data) {
-  let d = null; try { d = await self.claude?.use?.('downloads'); } catch {}
-  if (!d) return toast2('This view cannot save files. Copy the OBJ text instead.');
-  try { await d.save({ filename, data }); toast2(`Saved ${filename}.`); } catch (e) { toast2(e?.code === 'declined' ? 'Nothing was saved.' : e?.code === 'host_unavailable' ? 'This version of the app cannot save files. Copy the OBJ text, or open this page in a browser.' : e?.code === 'rate_limited' ? 'Wait a moment, then try again.' : 'The file could not be saved. Copy the OBJ text instead.'); }
-}
-const fileName = () => (docName.replace(/[^\p{L}\p{N} _-]/gu, '').trim() || 'model').replace(/\s+/g, '-').toLowerCase();
-const solid = () => M.subdivided(mesh, shown);
-$('xstl').onclick = () => { const open = [...M.topo(mesh).E.values()].some(e => e.f.length !== 2), mm = Math.max(1, Math.min(2000, +$('mm').value || 60)); if (!mesh.F.length) return toast2('There is nothing to export.'); give(fileName() + '.stl', M.toSTL(solid(), mm)).then(() => { if (open) $('where').textContent += ' The model has open edges, so a slicer may need to repair it.'; }); };
-$('xobj').onclick = () => give(fileName() + '-smooth.obj.txt', M.toOBJ(solid())); $('xcage').onclick = () => give(fileName() + '-cage.obj.txt', M.toOBJ(mesh)); $('xjson').onclick = () => give(fileName() + '.json', JSON.stringify({ app: 'subd', name: docName, ...M.pack(mesh) }));
-$('copy').onclick = () => { const p = navigator.clipboard?.writeText(M.toOBJ(mesh)); p ? p.then(() => toast2('Copied the cage as OBJ text.'), () => toast2('Copying was blocked here.')) : toast2('Copying was blocked here.'); };
-$('import').onclick = () => { if (saved || hist.length < 2 || sure === 'import') { sure = null; $('file').click(); } else { sure = 'import'; toast2('Unsaved changes will be lost. Tap again to continue, or save first.'); } };
-$('file').onchange = async e => {
-  const f = e.target.files[0]; e.target.value = ''; if (!f) return; if (f.size > 8e6) return toast2('That file is too large to edit here.'); const text = await f.text();
-  try { const t = text.trimStart(), o = t[0] === '{' ? JSON.parse(t) : null, m = o ? M.unpack(o) : M.fromOBJ(text); if (m.F.length > 20000) return toast2('That mesh has too many faces to edit here (20,000 is the limit).'); $('dfile').close(); open(m, String(o?.name || f.name.replace(/\.(obj|txt|json)/gi, ''))); } catch (e) { toast2(e.user ? e.message : 'That file could not be read. Use OBJ or a project file.'); }
-};
-document.querySelectorAll('#dfile .wide').forEach(b => { if (b.id !== 'import') b.addEventListener('click', () => sure = null); });
-['save', 'savecopy', 'xstl', 'xobj', 'xcage', 'xjson', 'copy'].forEach(i => $(i).addEventListener('click', () => $('where').scrollIntoView({ block: 'nearest' })));
+document.querySelectorAll('#dmodels .wide').forEach(b => b.addEventListener('click', () => sure = null));
+['save', 'savecopy'].forEach(i => $(i).addEventListener('click', () => $('where').scrollIntoView({ block: 'nearest' })));
 
 // ---------- start ----------
 const ro = new ResizeObserver(() => { W = stage.clientWidth || 1; H = stage.clientHeight || 1; dpr = Math.min(3, devicePixelRatio || 1); for (const c of [glc, over]) { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); } draw(); });
