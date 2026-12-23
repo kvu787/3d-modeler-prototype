@@ -11,7 +11,7 @@ let objs = [], picks = [], editing = false; // picks: selected object ids in obj
 let cur = null; // the active object; the one being edited in edit mode
 let mode = 'face', sel = new Set(), gizmo = 'move', parked = null;
 let docId = null, docName = 'Mug', saved = false;
-const opt = { finish: 0, cage: true, iso: true, xray: false, snap: false, grid: true, wasm: true, sym: false, multi: false, box: false };
+const opt = { finish: 0, cage: true, iso: true, xray: false, snap: false, grid: true, odd: true, wasm: true, sym: false, multi: false, box: false };
 const cam = { yaw: .62, pitch: .42, dist: 6.6, target: [.3, .95, 0] };
 let hist = [], hi = -1, op = null, side = 1;
 
@@ -24,7 +24,9 @@ const toWorld = (o, p) => add(o.pos, mv(o.rot, p)), toLocal = (o, p) => tmv(o.ro
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const byId = id => objs.find(o => o.id === id), chosen = () => picks.map(byId).filter(Boolean);
 const uniq = n => { const base = n.replace(/ \d+$/, ''), has = new Set(objs.map(o => o.name)); if (!has.has(n)) return n; let i = 2; while (has.has(base + ' ' + i)) i++; return base + ' ' + i; };
-const make = (mesh, name, pos = [0, 0, 0], rot = I3, level = 3) => ({ id: newId(), name, mesh, pos, rot, level, hidden: false });
+const make = (mesh, name, pos = [0, 0, 0], rot = I3, level = 3) => ({ id: newId(), name, mesh, pos, rot, level, hidden: false, kind: 'quad', from: 'faces' }); // kind: 'quad' or 'hex' smoothing; from: what each hexagon grows from
+const like = (o, x) => Object.assign(x, { kind: o.kind, from: o.from });
+const surfaceOf = (o, level = o.shown, wasm = opt.wasm) => o.kind === 'hex' && level ? M.hexSurface(o.mesh, level, o.from) : M.surface(o.mesh, level, wasm);
 const bounds = ps => { const lo = [Infinity, Infinity, Infinity], up = [-Infinity, -Infinity, -Infinity]; for (const p of ps) for (let i = 0; i < 3; i++) { lo[i] = Math.min(lo[i], p[i]); up[i] = Math.max(up[i], p[i]); } return { lo, up, mid: mix(lo, up, .5), size: len(sub(up, lo)) }; };
 function recentre(o) { if (!o.mesh.V.length) return o; const c = bounds(o.mesh.V).mid; o.pos = toWorld(o, c); o.mesh = { ...o.mesh, V: o.mesh.V.map(p => sub(p, c)) }; return o; }
 
@@ -119,9 +121,9 @@ function setup() {
   const vao = (f) => { const a = gl.createVertexArray(); gl.bindVertexArray(a); f(); gl.bindVertexArray(null); return a; };
   const at = (b, l, n, stride, off, div) => { gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, n, gl.FLOAT, false, stride, off); if (div) gl.vertexAttribDivisor(l, 1); };
   views.clear(); newView = () => {
-    const v = { surf: gl.createBuffer(), tri: gl.createBuffer(), iso: gl.createBuffer(), nTri: 0, nIso: 0, key: [] };
+    const v = { surf: gl.createBuffer(), tri: gl.createBuffer(), iso: gl.createBuffer(), odd: gl.createBuffer(), nTri: 0, nIso: 0, key: [] };
     v.A = vao(() => { at(v.surf, 0, 3, 24, 0); at(v.surf, 1, 3, 24, 12); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, v.tri); });
-    v.I = vao(() => { at(v.surf, 0, 3, 24, 0); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, v.iso); }); return v;
+    v.I = vao(() => { at(v.surf, 0, 3, 24, 0); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, v.iso); }); v.O = vao(() => { at(v.surf, 0, 3, 24, 0); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, v.odd); }); return v;
   };
   A.cage = vao(() => at(B.cage, 0, 3, 0, 0)); A.sel = vao(() => at(B.sel, 0, 3, 0, 0));
   for (const k of ['line', 'grid']) A[k] = vao(() => { at(B.quad, 0, 2, 0, 0); at(B[k], 1, 3, 40, 0, 1); at(B[k], 2, 3, 40, 12, 1); at(B[k], 3, 3, 40, 24, 1); at(B[k], 4, 1, 40, 36, 1); });
@@ -133,23 +135,24 @@ const up = (b, d, t = gl.ARRAY_BUFFER) => { gl.bindVertexArray(null); gl.bindBuf
 let surf = null, live = null, ready = false, cageTri = [], floorY = 0, dark = false, INK = [.03, .13, .14];
 function theme() { dark = getComputedStyle(document.body).color.match(/[\d.]+/)[0] > 128; INK = dark ? [.01, .07, .08] : [.03, .15, .17]; if (gl && ready) { grid(); overlay(); } }
 const fast = () => opt.wasm && M.hasWasm();
-const facesAt = (o, l) => l ? M.topo(o.mesh).E.size * 2 * 4 ** (l - 1) : o.mesh.F.length;
+// Work and triangles, counted in squares. A hexagon costs several times as much, as that smoothing runs in JavaScript.
+const facesAt = (o, l) => o.kind === 'hex' && l ? (o.from === 'faces' ? o.mesh.F.length : o.mesh.V.length) * (fast() ? 10 : 5) * 4 ** (l - 1) : l ? M.topo(o.mesh).E.size * 2 * 4 ** (l - 1) : o.mesh.F.length;
 function setLevels() { // too much for one screen: hold back the heaviest object first
   const l = objs.filter(o => !o.hidden); for (const o of objs) o.shown = o.level;
   for (;;) { let sum = 0, big = null; for (const o of l) { const n = facesAt(o, o.shown); sum += n; if (o.shown && (!big || n > facesAt(big, big.shown))) big = o; } if (sum <= (fast() ? 320000 : 160000) || !big) return; big.shown--; }
 }
-const keyOf = o => [o.mesh.V, o.mesh.F, o.mesh.C, o.mesh.S, o.shown, fast()];
+const keyOf = o => [o.mesh.V, o.mesh.F, o.mesh.C, o.mesh.S, o.shown, o.kind, o.from, fast()];
 function upload(o, force) {
   let v = views.get(o.id); if (!v) views.set(o.id, v = newView()); const k = keyOf(o); if (!force && k.every((x, i) => x === v.key[i])) return null;
-  const s = M.surface(o.mesh, o.shown, opt.wasm), r = s.update(o.mesh.V); v.key = k; v.nF = s.nF; v.nTri = s.tri.length; v.nIso = s.iso.length;
+  const s = surfaceOf(o), r = s.update(o.mesh.V); v.key = k; v.tally = s.tally; v.nOdd = s.odd?.length || 0; v.nLess = s.nLess || 0; v.nF = s.nF; v.nTri = s.tri.length; v.nIso = s.iso.length;
   v.data = r.data.slice(); v.idx = s.tri.slice(); // WebAssembly reuses its memory for the next object, so keep copies for picking
-  if (gl) { up(v.surf, r.data); up(v.tri, s.tri, gl.ELEMENT_ARRAY_BUFFER); up(v.iso, s.iso, gl.ELEMENT_ARRAY_BUFFER); }
+  if (gl) { up(v.surf, r.data); up(v.tri, s.tri, gl.ELEMENT_ARRAY_BUFFER); up(v.iso, s.iso, gl.ELEMENT_ARRAY_BUFFER); if (s.odd) up(v.odd, s.odd, gl.ELEMENT_ARRAY_BUFFER); }
   return s;
 }
 // rebuild: something other than point positions changed. moved: only positions changed, in the object being edited.
 function rebuild() {
   mir = null; setLevels();
-  for (const [id, v] of views) if (!byId(id)) { if (gl) { [v.surf, v.tri, v.iso].forEach(b => gl.deleteBuffer(b)); gl.deleteVertexArray(v.A); gl.deleteVertexArray(v.I); } views.delete(id); }
+  for (const [id, v] of views) if (!byId(id)) { if (gl) { [v.surf, v.tri, v.iso, v.odd].forEach(b => gl.deleteBuffer(b)); gl.deleteVertexArray(v.O); gl.deleteVertexArray(v.A); gl.deleteVertexArray(v.I); } views.delete(id); }
   for (const o of objs) if (!(editing && o === cur)) upload(o);
   if (editing) { // last, so its surface stays live for dragging
     const T = M.topo(cur.mesh); for (const i of [...sel]) if (mode === 'edge' ? !T.E.has(i) : i >= (mode === 'face' ? cur.mesh.F : cur.mesh.V).length) sel.delete(i);
@@ -163,10 +166,11 @@ function settle() {
   let y = Infinity; for (const o of objs) { if (o.hidden) continue; const d = views.get(o.id).data, r = o.rot; for (let i = 0; i < d.length; i += 6) { const h = r[3] * d[i] + r[4] * d[i + 1] + r[5] * d[i + 2] + o.pos[1]; if (h < y) y = h; } }
   floorY = Number.isFinite(y) ? y : 0; grid(); stats(); paint();
 }
+const hexText = l => { const t = l.map(o => !o.hidden && views.get(o.id)?.tally).filter(Boolean); if (!t.length) return ''; const c = t.reduce((a, x) => a + x.cells, 0), odd = t.reduce((a, x) => a + x.odd, 0); return `${(c - odd).toLocaleString()} hexagons, ${odd ? odd + ' odd' : 'none odd'}`; };
 function stats() {
   const n = l => l.reduce((a, o) => a + (o.hidden ? 0 : views.get(o.id)?.nF || 0), 0).toLocaleString(), l = chosen();
-  if (editing) $('stats').textContent = `${cur.mesh.V.length} points, ${cur.mesh.F.length} faces` + (cur.shown ? `, ${n([cur])} smooth` : '') + (cur.shown < cur.level ? ` (held at ${cur.shown})` : '');
-  else $('stats').textContent = !objs.length ? 'Nothing here yet. Tap Add.' : `${l.length ? l.length + ' of ' : ''}${objs.length} object${objs.length > 1 ? 's' : ''}, ${n(objs)} faces` + (objs.some(o => o.shown < o.level) ? ' (smoothing held back)' : '');
+  if (editing) $('stats').textContent = `${cur.mesh.V.length} points, ${cur.mesh.F.length} faces` + (hexText([cur]) ? '. ' + hexText([cur]) : cur.shown ? `, ${n([cur])} smooth` : '') + (cur.shown < cur.level ? ` (held at ${cur.shown})` : '');
+  else $('stats').textContent = !objs.length ? 'Nothing here yet. Tap Add.' : `${l.length ? l.length + ' of ' : ''}${objs.length} object${objs.length > 1 ? 's' : ''}, ${n(objs)} faces` + (hexText(l.length ? l : objs) ? '. ' + hexText(l.length ? l : objs) : '') + (objs.some(o => o.shown < o.level) ? ' (smoothing held back)' : '');
 }
 function grid() {
   if (!gl) return; const d = [], c = dark ? [.10, .27, .29] : [.36, .58, .57], n = 6;
@@ -233,7 +237,12 @@ function scene(clean) {
     u = use(P.surf, columns(m4(vp, rows))); gl.uniformMatrix4fv(u.mv, false, columns(m4(look, rows))); gl.uniformMatrix3fv(u.nm, false, new Float32Array(c.flatMap(k => [dot(R, k), dot(U, k), dot(Z, k)])));
     gl.uniform1i(u.finish, opt.finish); gl.uniform4f(u.fade, ...(dark ? [.23, .44, .455] : [.51, .725, .71]), editing && o !== cur && !clean ? .55 : 0); solid(v);
   }
-  if (opt.iso && !clean) for (const { o, v, rows } of list) if (v.nIso && !(editing && o !== cur)) { u = use(P.flat, columns(m4(vp, rows))); gl.uniform1f(u.bias, .0002); gl.uniform4f(u.c, .05, .25, .27, editing ? .55 : .3); gl.bindVertexArray(v.I); gl.drawElements(gl.LINES, v.nIso, gl.UNSIGNED_INT, 0); }
+  if (opt.odd) for (const { v, rows } of list) if (v.nOdd) { // blue: fewer than six sides, gold: more
+    u = use(P.flat, columns(m4(vp, rows))); gl.uniform1f(u.bias, .0001); gl.bindVertexArray(v.O);
+    if (v.nLess) { gl.uniform4f(u.c, .13, .36, .85, .62); gl.drawElements(gl.TRIANGLES, v.nLess, gl.UNSIGNED_INT, 0); }
+    if (v.nOdd > v.nLess) { gl.uniform4f(u.c, .95, .68, .05, .7); gl.drawElements(gl.TRIANGLES, v.nOdd - v.nLess, gl.UNSIGNED_INT, v.nLess * 4); }
+  }
+  for (const { o, v, rows } of list) if (v.nIso && (v.tally || opt.iso && !clean) && !(editing && o !== cur && !clean)) { u = use(P.flat, columns(m4(vp, rows))); gl.uniform1f(u.bias, .0002); gl.uniform4f(u.c, .05, .25, .27, v.tally ? .9 : editing ? .55 : .3); gl.bindVertexArray(v.I); gl.drawElements(gl.LINES, v.nIso, gl.UNSIGNED_INT, 0); }
   if (!editing && !clean) { // outline: mark the selected shapes, then draw them nudged in eight directions around the mark
     const l = list.filter(x => picks.includes(x.o.id)); if (l.length) {
       gl.clear(gl.STENCIL_BUFFER_BIT); gl.disable(gl.DEPTH_TEST); gl.enable(gl.STENCIL_TEST); gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE); gl.useProgram(P.flat.p); gl.uniform1f(P.flat.u.bias, 0);
@@ -512,11 +521,11 @@ const T = {
   smooth: ['Relax', 'M3 15c4-9 6 3 9-3s5-6 9-3', () => edit('Relax', (m, i) => keepIds(M.relax(m, V_(m, mode, i)), i))],
   flatten: ['Flatten', 'M3 19h18M7 5v8M12 4v9M17 5v8M5 11l2 2 2-2M15 11l2 2 2-2', () => edit('Flatten', (m, i) => keepIds(M.flatten(m, bySide(V_(m, mode, i))), i))],
   flip: ['Flip sides', 'M4 12h16M8 8V3M6 5l2-2 2 2M16 16v5M14 19l2 2 2-2', () => { const ids = [...sel]; run('Flip', [], m => ({ m: M.flip(m), mode, ids })); }],
-  refine: ['Refine all', 'M3 3h18v18H3zM9 3v18M15 3v18M3 9h18M3 15h18', () => { if (cur.mesh.F.length > 3000) return toast('The cage is already very dense.'); run('Refine', [], m => { const r = M.subdivided(m, 1); return { m: r, mode, ids: [] }; }); toast('The smooth shape is now the cage.'); }],
+  refine: ['Refine all', 'M3 3h18v18H3zM9 3v18M15 3v18M3 9h18M3 15h18', () => { if (cur.mesh.F.length > 3000) return toast('The cage is already very dense.'); const hex = cur.kind === 'hex', from = cur.from; if (hex) cur.from = 'faces'; run('Refine', [], m => { const r = hex ? M.hexMesh(m, from === 'faces' ? 2 : 1, from) : M.subdivided(m, 1); return { m: r, mode, ids: [] }; }); toast('The smooth shape is now the cage.'); }],
   del: ['Delete', 'M5 7h14M10 4h4M7 7l1 13h8l1-13M10.500 11v5M13.500 11v5', () => edit('Delete', (m, i) => M.remove(m, mode, i))],
   separate: ['Separate', 'M4 8h8v12H4zM14 4h6v6h-6zM10 6l3-3', () => {
     const ids = withTwins([...sel]); if (ids.length === cur.mesh.F.length) return toast('That is the whole object already.'); const from = cur, name = uniq(cur.name), rest = new Set(ids);
-    act(() => { const part = M.remove(from.mesh, 'face', [...from.mesh.F.keys()].filter(i => !rest.has(i))).m, o = recentre(make(part, name, from.pos, from.rot, from.level)); from.mesh = M.remove(from.mesh, 'face', ids).m; objs.push(o); sel = new Set(); });
+    act(() => { const part = M.remove(from.mesh, 'face', [...from.mesh.F.keys()].filter(i => !rest.has(i))).m, o = like(from, recentre(make(part, name, from.pos, from.rot, from.level))); from.mesh = M.remove(from.mesh, 'face', ids).m; objs.push(o); sel = new Set(); });
     toast(`${name} is now its own object.`);
   }],
   oedit: ['Edit', 'M4 20l4-1L19 8l-3-3L5 16zM14 7l3 3', () => enter()],
@@ -524,12 +533,17 @@ const T = {
   ojoin: ['Join', 'M3 8h9v9H3zM12 6h9v9h-9M12 8v7', () => { const n = picks.length, a = cur; act(() => { for (const o of chosen()) if (o !== a) { a.mesh = M.join(a.mesh, { ...o.mesh, V: o.mesh.V.map(p => toLocal(a, toWorld(o, p))) }).m; a.level = Math.max(a.level, o.level); } objs = objs.filter(o => o === a || !picks.includes(o.id)); picks = [a.id]; }); toast(`Joined ${n} objects into ${a.name}.`); }],
   osplit: ['Split parts', 'M3 6h7v12H3zM14 6h7v12h-7', () => {
     const jobs = chosen().map(o => [o, M.islands(o.mesh, [...o.mesh.V.keys()], M.topo(o.mesh).E.keys())]).filter(j => j[1].length > 1); if (!jobs.length) return toast('This is already one connected part.'); let n = 0;
-    act(() => { const out = []; for (const [o, g] of jobs) { const base = o.name; objs = objs.filter(x => x !== o); for (const l of g) { const s = new Set(l), p = recentre(make(M.remove(o.mesh, 'vertex', o.mesh.V.flatMap((_, i) => s.has(i) ? [] : [i])).m, uniq(base), o.pos, o.rot, o.level)); objs.push(p); out.push(p.id); n++; } } picks = out; });
+    act(() => { const out = []; for (const [o, g] of jobs) { const base = o.name; objs = objs.filter(x => x !== o); for (const l of g) { const s = new Set(l), p = like(o, recentre(make(M.remove(o.mesh, 'vertex', o.mesh.V.flatMap((_, i) => s.has(i) ? [] : [i])).m, uniq(base), o.pos, o.rot, o.level))); objs.push(p); out.push(p.id); n++; } } picks = out; });
     toast(`Split into ${n} objects.`);
   }],
   ofloor: ['To floor', 'M3 20h18M12 4v11M8 11l4 4 4-4', () => { const rest = objs.filter(o => !picks.includes(o.id) && !o.hidden), low = o => { const d = views.get(o.id).data, r = o.rot; let y = Infinity; for (let i = 0; i < d.length; i += 6) y = Math.min(y, r[3] * d[i] + r[4] * d[i + 1] + r[5] * d[i + 2] + o.pos[1]); return y; }, y = rest.length ? Math.min(...rest.map(low)) : 0; act(() => { for (const o of chosen()) { const l = low(o); if (Number.isFinite(l) && Number.isFinite(y)) o.pos = add(o.pos, [0, y - l, 0]); } }); }],
   oreset: ['Straighten', 'M12 3v18M5 21h14M8 7l4-4 4 4', () => act(() => { for (const o of chosen()) { const c = bounds(o.mesh.V).mid, p = toWorld(o, c); o.rot = I3; o.pos = sub(p, c); } })],
   ohide: ['Hide', 'M3 12s4-6 9-6 9 6 9 6-4 6-9 6-9-6-9-6zM4 20 20 4', () => { for (const o of chosen()) o.hidden = true; choose([]); rebuild(); draft(); toast('Hidden. Tap the object list to bring it back.'); }],
+  obake: ['Make real', 'M12 3l8 4.500v9L12 21l-8-4.500v-9zM8.500 12l2.500 2.500 4.500-5', () => {
+    const l = chosen(), total = l.reduce((a, o) => a + (views.get(o.id)?.nF || 0), 0); if (l.every(o => !o.shown)) return toast('Smoothing is at 0, so there is nothing to make real.');
+    if (total > 8000) return toast('That would be too many faces to edit. Lower the smoothness first.');
+    act(() => { for (const o of l) { if (!o.shown) continue; o.mesh = o.kind === 'hex' ? M.hexMesh(o.mesh, o.shown, o.from) : M.subdivided(o.mesh, o.shown); o.level = o.kind === 'hex' ? 1 : 0; o.from = 'faces'; } }); toast('Every face you see is now a real face you can edit.');
+  }],
   odel: ['Delete', 'M5 7h14M10 4h4M7 7l1 13h8l1-13M10.500 11v5M13.500 11v5', () => act(() => { objs = objs.filter(o => !picks.includes(o.id)); picks = []; })],
   oall: ['All', 'M4 4h16v16H4zM8 12l3 3 5-6', () => choose(objs.filter(o => !o.hidden).map(o => o.id))],
   add: ['Add', 'M12 5v14M5 12h14', () => { endOp(); $('addnote').textContent = editing ? `It becomes part of ${cur.name}, already selected so you can place it.` : 'It arrives as its own object, already selected so you can place it.'; $('dadd').showModal(); }],
@@ -545,8 +559,8 @@ function rim(m, md, ids) { if (md === 'edge') return ids; const s = new Set(ids)
 function pickIds(l) { endOp(); sel = new Set(withTwins(l)); picked(); }
 const SETS = {
   scene: ['add', 'oall'],
-  one: ['oedit', 'add', 'odup', 'odel', 'osplit', 'ofloor', 'oreset', 'ohide', 'oall'],
-  many: ['ojoin', 'add', 'odup', 'odel', 'ofloor', 'oreset', 'ohide', 'oedit', 'oall'],
+  one: ['oedit', 'add', 'odup', 'odel', 'obake', 'osplit', 'ofloor', 'oreset', 'ohide', 'oall'],
+  many: ['ojoin', 'add', 'odup', 'odel', 'obake', 'ofloor', 'oreset', 'ohide', 'oedit', 'oall'],
   none: ['add', 'all', 'refine', 'flip'],
   vertex: ['connect', 'merge', 'crease', 'fill', 'smooth', 'flatten', 'dissolve', 'del', 'grow', 'linked', 'invert', 'add'],
   edge: ['bevel', 'cut', 'crease', 'loop', 'ring', 'extrude', 'bridge', 'fill', 'dissolve', 'merge', 'smooth', 'del', 'grow', 'linked', 'invert', 'add'],
@@ -562,7 +576,9 @@ $('tools').onclick = e => { const b = e.target.closest('button'); if (b) T[b.dat
 // ---------- interface ----------
 const press = (b, on) => { b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); };
 const levelled = () => editing ? [cur] : picks.length ? chosen() : objs, levelOf = () => { const l = new Set(levelled().map(o => o.level)); return l.size === 1 ? [...l][0] : -1; };
+const kindOf = () => { const l = new Set(levelled().map(o => o.kind)); return l.size === 1 ? [...l][0] : ''; };
 function ui() {
+  $('kind').textContent = { quad: 'Squares', hex: 'Hex' }[kindOf()] || 'Mixed';
   $('modes').hidden = $('sym').hidden = !editing; $('who').hidden = editing; const l = chosen(); $('whoname').textContent = l.length === 1 ? l[0].name : l.length ? l.length + ' selected' : objs.length + (objs.length === 1 ? ' object' : ' objects');
   document.querySelectorAll('#stagemode button').forEach(b => press(b, (b.dataset.s === 'edit') === editing));
   document.querySelectorAll('#modes button').forEach(b => press(b, b.dataset.m === mode)); document.querySelectorAll('#gizmos button').forEach(b => press(b, b.dataset.g === gizmo));
@@ -572,6 +588,19 @@ function ui() {
 function bar() { $('undo').disabled = hi < 1; $('redo').disabled = hi >= hist.length - 1; $('name').textContent = docName; }
 $('levels').insertAdjacentHTML('beforeend', [0, 1, 2, 3, 4].map(l => `<button data-l="${l}" aria-label="Smoothness ${l}">${l}</button>`).join(''));
 $('levels').onclick = e => { const l = e.target.dataset.l; if (l === undefined) return; for (const o of levelled()) o.level = +l; rebuild(); ui(); view(); if (levelled().some(o => o.shown < o.level)) toast('There is a lot on screen, so smoothing is held back.'); };
+// ---------- squares or hexagons ----------
+function setKind(kind, from) {
+  const l = levelled(); if (!l.length) return; const pickFrom = o => from || (o.kind === 'hex' ? o.from : M.hexBest(o.mesh)); endOp(); markSel();
+  for (const o of l) { if (kind === 'hex') o.from = pickFrom(o); o.kind = kind; if (kind === 'hex' && !o.level) o.level = 2; } rebuild(); commit(); ui(); kindSheet();
+}
+function kindSheet() {
+  const l = levelled(), k = kindOf(), hex = k === 'hex', f = new Set(l.map(o => o.from)), say = from => { const t = l.map(o => M.hexTally(o.mesh, from)), odd = t.reduce((a, x) => a + x.odd, 0), c = t.reduce((a, x) => a + x.cells, 0); return !c ? 'No cells fit' : odd ? `${odd} odd` : 'All hexagons'; };
+  document.querySelectorAll('#kinds button').forEach(b => press(b, b.dataset.k === k)); $('hexopts').hidden = !hex; if (!hex) return;
+  document.querySelectorAll('#froms button').forEach(b => { press(b, f.size === 1 && f.has(b.dataset.f)); b.querySelector('small').textContent = say(b.dataset.f); });
+}
+$('kind').onclick = () => { if (!levelled().length) return toast('Add a shape first.'); kindSheet(); $('dkind').showModal(); };
+$('kinds').onclick = e => { const k = e.target.closest('button')?.dataset.k; if (k && k !== kindOf()) setKind(k); };
+$('froms').onclick = e => { const f = e.target.closest('button')?.dataset.f; if (f) setKind('hex', f); };
 $('stagemode').onclick = e => { const m = e.target.closest('button')?.dataset.s; if (m === 'edit') enter(); else if (m) leave(); };
 $('who').onclick = () => { listObjects(); $('dobjs').showModal(); };
 $('modes').onclick = e => { const m = e.target.closest('button')?.dataset.m; if (m) setMode(m); };
@@ -593,7 +622,7 @@ const engine = () => $('speed').textContent = !M.hasWasm() ? 'WebAssembly is not
 $('compare').onclick = () => {
   if (!M.hasWasm()) return engine(); if (!objs.length) return $('speed').textContent = 'Add a shape to measure.'; const b = $('compare'); b.disabled = true; $('speed').textContent = 'Measuring…';
   setTimeout(() => {
-    const time = f => { f(); const t = performance.now(); let n = 0, e; do { f(); n++; } while ((e = performance.now() - t) < 250); return e / n; }, o = cur || objs[0], L = o.shown;
+    const time = f => { f(); const t = performance.now(); let n = 0, e; do { f(); n++; } while ((e = performance.now() - t) < 250); return e / n; }, o = cur || objs[0], L = o.shown; if (o.kind === 'hex') { b.disabled = false; return $('speed').textContent = `Hexagon smoothing always runs in JavaScript. Select an object smoothed as squares to compare.`; }
     try {
       const [js, wa] = [false, true].map(w => { let s; const build = time(() => s = M.surface(o.mesh, L, w)), move = time(() => s.update(o.mesh.V)); return { build, move }; }), f = x => x < 10 ? x.toFixed(2) : x.toFixed(0);
       $('speed').textContent = `On ${o.name}, at ${views.get(o.id).nF.toLocaleString()} smooth faces, dragging takes ${f(js.move)} ms in JavaScript and ${f(wa.move)} ms in WebAssembly (${(js.move / wa.move).toFixed(1)}× as fast). Rebuilding takes ${f(js.build)} ms and ${f(wa.build)} ms (${(js.build / wa.build).toFixed(1)}×).`;
@@ -613,14 +642,14 @@ addEventListener('keydown', e => {
 });
 
 // ---------- models ----------
-const STARTS = { cube: 'Cube', ball: 'Ball', cylinder: 'Cylinder', plane: 'Sheet', torus: 'Ring', mug: 'Mug', jack: 'Jack', rocket: 'Rocket' };
+const HEX = new Set(['soccer', 'hexring', 'honeycomb']), STARTS = { soccer: 'Soccer ball', hexring: 'Hex ring', honeycomb: 'Honeycomb', cube: 'Cube', ball: 'Ball', cylinder: 'Cylinder', plane: 'Sheet', torus: 'Ring', mug: 'Mug', jack: 'Jack', rocket: 'Rocket' };
 const store = { get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } } };
-let dt, vt; const packScene = () => ({ objects: objs.map(o => ({ n: o.name, p: o.pos, r: o.rot, l: o.level, h: o.hidden, ...M.pack(o.mesh) })) });
+let dt, vt; const packScene = () => ({ objects: objs.map(o => ({ n: o.name, p: o.pos, r: o.rot, l: o.level, h: o.hidden, t: o.kind, s: o.from, ...M.pack(o.mesh) })) });
 // Models saved before objects existed hold one bare mesh.
 function readScene(d, name, level = 3) {
   const nums = (a, n) => Array.isArray(a) && a.length === n && a.every(Number.isFinite);
   if (!d.objects) return [make(M.unpack(d), name, [0, 0, 0], I3, level)];
-  return d.objects.map(o => ({ ...make(M.unpack(o), String(o.n || 'Object'), nums(o.p, 3) ? o.p : [0, 0, 0], nums(o.r, 9) ? tidy(o.r) : I3, [0, 1, 2, 3, 4].includes(o.l) ? o.l : 3), hidden: !!o.h }));
+  return d.objects.map(o => ({ ...make(M.unpack(o), String(o.n || 'Object'), nums(o.p, 3) ? o.p : [0, 0, 0], nums(o.r, 9) ? tidy(o.r) : I3, [0, 1, 2, 3, 4].includes(o.l) ? o.l : 3), hidden: !!o.h, kind: o.t === 'hex' ? 'hex' : 'quad', from: o.s === 'points' ? 'points' : 'faces' }));
 }
 const snapshot = () => ({ m: packScene(), edit: editing ? objs.indexOf(cur) : -1, at: picks.map(i => objs.indexOf(byId(i))), id: docId, name: docName, saved, cam, opt: { ...opt, multi: false, box: false } });
 function draft() { clearTimeout(dt); dt = setTimeout(() => store.set('subd-draft', snapshot()), 400); }
@@ -660,12 +689,13 @@ async function save(copy) {
 }
 $('menu').onclick = () => { endOp(); sure = null; $('fname').value = docName; $('dmodels').showModal(); list(); };
 $('save').onclick = () => save(false); $('savecopy').onclick = () => save(true);
+const born = (k, o) => HEX.has(k) ? Object.assign(o, { kind: 'hex' }) : o;
 const shapes = f => Object.entries(STARTS).map(([k, n]) => { const b = document.createElement('button'); b.textContent = n; b.onclick = () => f(k, n); return b; });
-$('starts').append(...shapes((k, n) => careful(k, () => open([make(M.shapes[k](), n)], n))));
+$('starts').append(...shapes((k, n) => careful(k, () => open([born(k, make(M.shapes[k](), n))], n))));
 $('adds').append(...shapes((k, n) => {
   $('dadd').close(); const s = M.shapes[k](), b = bounds(s.V), size = .5;
   if (editing) { sel.clear(); const t = toLocal(cur, cam.target); if (opt.sym) t[0] = 0; run('Add', [], m => { s.V = s.V.map(p => add(mul(sub(p, [0, b.mid[1], 0]), size), t)); return M.join(m, s); }); }
-  else { const first = !objs.length; act(() => { const o = make({ ...s, V: s.V.map(p => mul(sub(p, [0, b.mid[1], 0]), size)) }, uniq(n), [cam.target[0], 0, cam.target[2]]), l = M.subdivided(o.mesh, 3); o.pos[1] = (first ? 0 : floorY) - bounds(l.V).lo[1];
+  else { const first = !objs.length; act(() => { const o = born(k, make({ ...s, V: s.V.map(p => mul(sub(p, [0, b.mid[1], 0]), size)) }, uniq(n), [cam.target[0], 0, cam.target[2]])), l = o.kind === 'hex' ? M.hexMesh(o.mesh, 3, 'faces') : M.subdivided(o.mesh, 3); o.pos[1] = (first ? 0 : floorY) - bounds(l.V).lo[1];
     const box = q => bounds(q.mesh.V.map(p => toWorld(q, p))), others = objs.filter(q => !q.hidden && q.mesh.V.length).map(box), me = box(o), hits = others.filter(q => [0, 1, 2].every(i => q.lo[i] < me.up[i] && q.up[i] > me.lo[i])); // not inside something else
     if (hits.length) o.pos[0] += Math.max(...others.map(q => q.up[0])) + .15 - me.lo[0];
     objs.push(o); picks = [o.id]; }); const p = project(cur.pos); if (first || p[0] < 70 || p[0] > W - 70 || p[1] < 60 || p[1] > H - 60) { picks = []; frame(); picks = [cur.id]; } }

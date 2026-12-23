@@ -682,6 +682,6 @@ function unpack(o) {
   return finish(V, o.f, new Map((o.c || []).map(([a, b, s]) => [ek(a, b), +s])), new Map(o.k || []), 'vertex').m;
 }
 
-return { ek, ends, add, sub, mul, dot, cross, len, unit, mix, mean, mesh, topo, normal, centre, lift, extrudeEdges, bevel, ring, loopCut, connect, splitFaces, dissolve, remove, merge, fill, bridge, holes, duplicate, flip, join, relax, flatten, symmetrize, mirrorMap, edgeLoop, vertsOf, convert, islands, triangulate, plan, evaluate, shade, subdivided, loadWasm, surface, hasWasm: () => !!wasm, shapes: { cube, ball, cylinder, plane, torus, mug, jack, rocket }, pack, unpack };
+return { ek, ends, add, sub, mul, dot, cross, len, unit, mix, mean, mesh, topo, normal, centre, lift, extrudeEdges, bevel, ring, loopCut, fan, connect, splitFaces, dissolve, remove, merge, fill, bridge, holes, duplicate, flip, join, relax, flatten, symmetrize, mirrorMap, edgeLoop, vertsOf, convert, islands, triangulate, plan, evaluate, shade, subdivided, loadWasm, surface, hasWasm: () => !!wasm, shapes: { cube, ball, cylinder, plane, torus, mug, jack, rocket }, pack, unpack };
 })();
 if (typeof module !== 'undefined') module.exports = M3D;
