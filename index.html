@@ -121,9 +121,11 @@ dialog p{margin:6px 0;color:var(--soft)}
 <dialog id="dkind"><div class="in"><div class="top"><h2>Smooth into</h2><button data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
   <div class="seg" id="kinds" style="margin-top:8px"><button data-k="quad">Squares</button><button data-k="hex">Hexagons</button></div>
   <div id="hexopts"><h3>Grow a hexagon from</h3><div class="seg" id="froms"><button data-f="faces">Each face<small></small></button><button data-f="points">Each point<small></small></button></div>
-  <p>Pick the one with fewer odd cells. Each point works best on shapes built from squares, and it keeps creases sharp. Each face works best on shapes already made of hexagons.</p>
+  <button class="switch" id="even" style="margin-top:10px">Even out size and shape</button><p id="evenness"></p>
+  <p>Evening out adds some odd cells, but only where your shape stretches the pattern too far. Turn it off for the fewest odd cells.</p>
+  <p>For the starting pattern, pick the one with fewer odd cells. Each point works best on shapes built from squares, and it keeps creases sharp. Each face works best on shapes already made of hexagons.</p>
   <p><b class="chip less"></b>Fewer than six sides. <b class="chip more"></b>More than six. A closed shape with no holes always needs some of the first kind. A ring can have none.</p>
-  <p>Smoothing further adds only hexagons, so the odd ones never increase. To edit the hexagons themselves, use Make real in Object mode.</p></div>
+  <p>To edit the hexagons themselves, use Make real in Object mode.</p></div>
 </div></dialog>
 
 <dialog id="dobjs"><div class="in"><div class="top"><h2>Objects</h2><button data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div><p id="objnone">There are no objects yet. Close this and tap Add.</p><div id="objlist"></div></div></dialog>
@@ -141,6 +143,7 @@ dialog p{margin:6px 0;color:var(--soft)}
   <dl class="help"><dt>Object and Edit</dt><dd>Object mode moves, turns, scales, copies and joins whole shapes. Edit mode changes the points, edges and faces of one shape. Double-tap a shape to edit it.</dd><dt>Look around</dt><dd>Drag with one finger to orbit. Use two fingers to pan and zoom. Tap X, Y or Z in the corner for a straight view.</dd><dt>Select</dt><dd>Tap a point, edge or face. Double-tap an edge for its whole loop. Turn on the plus button to add more, or the dashed box to drag around several.</dd><dt>Shape</dt><dd>Drag the coloured arrows. The centre dot moves freely, and the coral arrow follows the face's own direction.</dd><dt>Hexagons</dt><dd>The button above the smoothness numbers switches a shape between squares and hexagons.</dd><dt>Sharpen</dt><dd>Crease holds an edge sharp without adding points. Bevel and Loop cut tighten it with real geometry.</dd></dl>
 </div></dialog>
 <script src="mesh.js"></script>
+<script src="even.js"></script>
 <script src="hex.js"></script>
 <script src="subd-wasm.js"></script>
 <script src="app.js"></script>

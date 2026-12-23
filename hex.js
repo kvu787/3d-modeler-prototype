@@ -18,6 +18,7 @@ class Mix {
 }
 // A row written in terms of a Mix's output, rewritten in terms of its input.
 const through = (row, m) => { const s = new Map(); for (const [r, k] of row) for (let i = m.start[r]; i < m.start[r + 1]; i++) s.set(m.at[i], (s.get(m.at[i]) || 0) + k * m.w[i]); return [...s]; };
+const run = (steps, V) => { let P = new Float32Array(3 * V.length); V.forEach((p, i) => P.set(p, 3 * i)); for (const s of steps) P = s.apply(P); return P; };
 const average = l => l.map(i => [i, 1 / l.length]);
 
 // The starting triangle mesh. from 'faces': a cell for each face of the cage. from 'points': a cell for each point.
@@ -149,29 +150,68 @@ function cells(l) {
   return out;
 }
 
-function build(m, times, from) {
+// The pattern before points and triangles are swapped: averages that place it, and its connections at each refinement.
+function pattern(m, times, from) {
   const b = base(m, from), steps = [b.mix]; let l = rules(b.l);
   // Cells from faces should sit where the faces are, so push the points out until the smooth surface comes back near them.
   if (from === 'faces') { const lim = limit(l), out = new Mix(); for (let v = 0; v < l.nV; v++) { const once = through([[v, 1]], lim), twice = through(once, lim); out.row([[v, 3], ...once.map(([i, w]) => [i, -3 * w]), ...twice.map(([i, w]) => [i, w])]); } steps.push(out.done()); }
-  for (let i = 0; i < times; i++) { steps.push(step(l)); l = rules(refine(l)); }
+  const at = [l]; for (let i = 0; i < times; i++) { steps.push(step(l)); at.push(l = rules(refine(l))); }
+  return { steps, l, at };
+}
+function build(m, times, from) {
+  const { steps, l } = pattern(m, times, from);
   const lim = limit(l), fine = times < 2 && l.nT ? { s: step(l), l: limit(rules(refine(l))) } : (steps.push(lim), null), rings = cells(l), to = new Int32Array(l.nT).fill(-1), corner = new Mix(); let n = 0;
   for (const r of rings) for (let i = 0; i < r.length; i++) { const t = r[i]; if (to[t] < 0) { to[t] = n++; const tri = [0, 1, 2].map(j => l.tv[3 * t + j]), flat = average(tri);
     // A triangle's middle lies under a curved surface. With big cells that shows, so estimate the surface itself from two step sizes.
     if (fine) corner.row([...through(through([0, 1, 2].map(j => [l.nV + l.te[3 * t + j], 4 / 9]), fine.l), fine.s), ...through(flat.map(([i, w]) => [i, -w / 3]), lim)]); else corner.row(flat); } r[i] = to[t]; }
   steps.push(corner.done());
-  return { rings, n, run(V) { let P = new Float32Array(3 * V.length); V.forEach((p, i) => P.set(p, 3 * i)); for (const s of steps) P = s.apply(P); return P; } };
+  return { rings, n, run: V => run(steps, V) };
 }
+// Sides of the pattern where the surface folds by more than about 45 degrees, leaving out short scraps.
+function ridges(l, P) {
+  const N = new Float64Array(3 * l.nT), up = Int32Array.from({ length: l.nV }, (_, i) => i), root = v => { while (up[v] !== v) v = up[v] = up[up[v]]; return v; }, size = new Map(), found = [];
+  for (let t = 0; t < l.nT; t++) { const [a, b, c] = [0, 1, 2].map(i => [0, 1, 2].map(j => P[3 * l.tv[3 * t + i] + j])); N.set(M3D.unit(M3D.cross(M3D.sub(b, a), M3D.sub(c, a))), 3 * t); }
+  for (let e = 0; e < l.nE; e++) if (l.T1[e] >= 0) { const s = 3 * l.T0[e], t = 3 * l.T1[e]; if (N[s] * N[t] + N[s + 1] * N[t + 1] + N[s + 2] * N[t + 2] < .7) { found.push(e); up[root(l.E0[e])] = root(l.E1[e]); } }
+  for (const e of found) { const k = root(l.E0[e]); size.set(k, (size.get(k) || 0) + 1); }
+  return new Set(found.filter(e => size.get(root(l.E0[e])) >= 6));
+}
+// The evened-out version of build(): a generator that yields while it works (see even.js).
+// Corners end up as fixed weights on the smooth surface, so they still follow a drag directly.
+// Tries the gentlest change first: sliding alone adds no odd cells, and each later try allows more points to come and go.
+const TRIES = [{ long: 9, short: 0, rounds: 0, spring: .5 }, { long: 1.5, short: .62, spring: .5 }, { long: 1.34, short: .75, spring: .5, slack: .05 }];
+M3D.evenBuild = function* (m, times, from, only) {
+  let deep = Math.max(2, times + 1); const F = topo(m).E.size; while (deep > times && F * 4 ** deep > 90000) deep--;
+  const p = pattern(m, deep, from), fine = p.l, l = p.at[times]; if (!l.nT) return build(m, times, from); p.steps.push(limit(fine)); yield;
+  const goal = cells(l).length; if (goal < 4) return build(m, times, from);
+  const line = l => e => l.T1[e] < 0 || l.sh[e] > 0, hard = times - deep; // a crease counts while it is still sharp on the finest surface
+  // Thin edges such as a cup's rim turn a corner within one cell. Points are held to that line, or the rim would come out jagged.
+  const Q = run(p.steps, m.V), rims = ridges(l, Q), kids = new Uint8Array(fine.nE); for (const e of rims) for (let i = 0, k = 2 ** (deep - times); i < k; i++) kids[e * k + i] = 1;
+  const surface = { P: Q, nV0: l.nV, tv: fine.tv, te: fine.te, E0: fine.E0, E1: fine.E1, T0: fine.T0, T1: fine.T1, line: e => line(fine)(e) || kids[e] > 0 };
+  const start = { nV: l.nV, nE: l.nE, nT: l.nT, tv: l.tv, te: l.te, E0: l.E0, E1: l.E1, line: e => l.T1[e] < 0 || l.sh[e] + hard > 0 || rims.has(e), pin: v => l.vs[v] + hard > 0 };
+  const attempt = function* (o) {
+    const r = yield* EVEN.remesh(surface, start, goal, o); if (!r || !r.rings.length) return null;
+    const corner = new Mix(); for (const [t, a, b, c] of r.corners) corner.row([[fine.tv[3 * t], a], [fine.tv[3 * t + 1], b], [fine.tv[3 * t + 2], c]]); corner.done();
+    const q = EVEN.measure(corner.apply(surface.P), r.rings); return { score: q.skinny + Math.max(0, q.ratio - 2) * .15 + 100 * q.folded, folded: q.folded, good: q.worst >= .57 && q.ratio <= 2.2, rings: r.rings, n: r.corners.length, corner };
+  };
+  let best = null; for (const o of only ? [only] : TRIES) { const a = yield* attempt(o); if (a && (a.good || !best || a.score < best.score)) best = a; if (a && a.good) break; yield; } // keep the best one if none is good enough
+  if (!only && best && best.folded > .001) for (const tight of [.8, .6, .4]) { const a = yield* attempt({ ...TRIES[2], tight }); if (a && a.score < best.score) best = a; if (best.folded <= .001) break; } // cells wrapped around a thin part: use smaller ones there
+  if (!only && (!best || best.folded > .01)) return { ...build(m, times, from), thin: true }; // still wrapped: even cells this big would spoil the shape
+  if (!best) return build(m, times, from); const steps = [...p.steps, best.corner];
+  return { rings: best.rings, n: best.n, even: true, run: V => run(steps, V) };
+};
+M3D.hexBuild = build;
 const tally = rings => { let less = 0, more = 0; for (const r of rings) if (r.length < 6) less++; else if (r.length > 6) more++; return { cells: rings.length, less, more, odd: less + more }; };
 
 // Same shape of answer as surface() in mesh.js, plus: tally, and triangles of the cells with too few and too many sides.
-M3D.hexSurface = (m, level, from) => {
-  const b = build(m, level - 1, from), { rings, n } = b, tri = [], less = [], more = [], iso = [], drawn = new Set();
+const drain = g => { let r; do r = g.next(); while (!r.done); return r.value; };
+M3D.hexSurface = (m, level, from, b = build(m, level - 1, from)) => {
+  const { rings, n } = b, tri = [], less = [], more = [], iso = [], drawn = new Set();
   rings.forEach((r, c) => { r.forEach((a, i) => {
     const z = r[(i + 1) % r.length], t = [n + c, a, z], k = ek(a, z); tri.push(...t); if (r.length < 6) less.push(...t); else if (r.length > 6) more.push(...t);
     if (!drawn.has(k)) { drawn.add(k); iso.push(a, z); }
   }); });
   const T = Uint32Array.from(tri), count = n + rings.length;
-  return { engine: 'js', nF: rings.length, tri: T, iso: Uint32Array.from(iso), odd: Uint32Array.from(less.concat(more)), nLess: less.length, tally: tally(rings), update(V) {
+  return { engine: 'js', build: b, nF: rings.length, tri: T, iso: Uint32Array.from(iso), odd: Uint32Array.from(less.concat(more)), nLess: less.length, tally: tally(rings), update(V) {
     const P = b.run(V), Q = new Float32Array(3 * count), N = new Float32Array(3 * count), data = new Float32Array(6 * count); let low = count ? Infinity : 0; Q.set(P);
     rings.forEach((r, c) => { let x = 0, y = 0, z = 0; for (const i of r) { x += P[3 * i]; y += P[3 * i + 1]; z += P[3 * i + 2]; } const o = 3 * (n + c), k = r.length; Q[o] = x / k; Q[o + 1] = y / k; Q[o + 2] = z / k; });
     for (let i = 0; i < T.length; i += 3) {
@@ -183,7 +223,7 @@ M3D.hexSurface = (m, level, from) => {
   } };
 };
 // The result as an ordinary mesh whose faces are the cells.
-M3D.hexMesh = (m, level, from) => { const b = build(m, level - 1, from), P = b.run(m.V), V = []; for (let i = 0; i < b.n; i++) V.push([P[3 * i], P[3 * i + 1], P[3 * i + 2]]); return mesh(V, b.rings.map(r => r.slice())); };
+M3D.hexMesh = (m, level, from, even, b = even ? drain(M3D.evenBuild(m, level - 1, from)) : build(m, level - 1, from)) => { const P = b.run(m.V), V = []; for (let i = 0; i < b.n; i++) V.push([P[3 * i], P[3 * i + 1], P[3 * i + 2]]); return mesh(V, b.rings.map(r => r.slice())); };
 M3D.hexTally = (m, from) => tally(build(m, 0, from).rings);
 // How far each source is from all hexagons, counted in missing or extra sides. Ties go to faces, unless there are creases, which only points can keep.
 M3D.hexBest = m => {

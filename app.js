@@ -24,9 +24,9 @@ const toWorld = (o, p) => add(o.pos, mv(o.rot, p)), toLocal = (o, p) => tmv(o.ro
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const byId = id => objs.find(o => o.id === id), chosen = () => picks.map(byId).filter(Boolean);
 const uniq = n => { const base = n.replace(/ \d+$/, ''), has = new Set(objs.map(o => o.name)); if (!has.has(n)) return n; let i = 2; while (has.has(base + ' ' + i)) i++; return base + ' ' + i; };
-const make = (mesh, name, pos = [0, 0, 0], rot = I3, level = 3) => ({ id: newId(), name, mesh, pos, rot, level, hidden: false, kind: 'quad', from: 'faces' }); // kind: 'quad' or 'hex' smoothing; from: what each hexagon grows from
-const like = (o, x) => Object.assign(x, { kind: o.kind, from: o.from });
-const surfaceOf = (o, level = o.shown, wasm = opt.wasm) => o.kind === 'hex' && level ? M.hexSurface(o.mesh, level, o.from) : M.surface(o.mesh, level, wasm);
+const make = (mesh, name, pos = [0, 0, 0], rot = I3, level = 3) => ({ id: newId(), name, mesh, pos, rot, level, hidden: false, kind: 'quad', from: 'faces', even: true }); // kind: 'quad' or 'hex' smoothing; from: what each hexagon grows from; even: adjust hexagons to similar size and shape
+const like = (o, x) => Object.assign(x, { kind: o.kind, from: o.from, even: o.even });
+const surfaceOf = o => o.kind === 'hex' && o.shown ? M.hexSurface(o.mesh, o.shown, o.from, evened(o) || undefined) : M.surface(o.mesh, o.shown, opt.wasm);
 const bounds = ps => { const lo = [Infinity, Infinity, Infinity], up = [-Infinity, -Infinity, -Infinity]; for (const p of ps) for (let i = 0; i < 3; i++) { lo[i] = Math.min(lo[i], p[i]); up[i] = Math.max(up[i], p[i]); } return { lo, up, mid: mix(lo, up, .5), size: len(sub(up, lo)) }; };
 function recentre(o) { if (!o.mesh.V.length) return o; const c = bounds(o.mesh.V).mid; o.pos = toWorld(o, c); o.mesh = { ...o.mesh, V: o.mesh.V.map(p => sub(p, c)) }; return o; }
 
@@ -141,10 +141,41 @@ function setLevels() { // too much for one screen: hold back the heaviest object
   const l = objs.filter(o => !o.hidden); for (const o of objs) o.shown = o.level;
   for (;;) { let sum = 0, big = null; for (const o of l) { const n = facesAt(o, o.shown); sum += n; if (o.shown && (!big || n > facesAt(big, big.shown))) big = o; } if (sum <= (fast() ? 320000 : 160000) || !big) return; big.shown--; }
 }
-const keyOf = o => [o.mesh.V, o.mesh.F, o.mesh.C, o.mesh.S, o.shown, o.kind, o.from, fast()];
+const keyOf = o => [o.mesh.V, o.mesh.F, o.mesh.C, o.mesh.S, o.shown, o.kind, o.from, o.even, fast()];
+// ---- evening out hexagons
+// The work takes a moment, so it runs in short slices once things are still, and the finished cells then follow every drag.
+// Results are remembered per shape, so undo brings them straight back. Until a changed shape is evened again it keeps the last
+// cells if its connections are the same, and otherwise shows the plain pattern.
+const wantsEven = o => o.kind === 'hex' && o.even && o.shown > 0, evenKey = o => [o.mesh.F, o.mesh.C, o.mesh.S, o.shown, o.from], eq = (a, b) => a.every((x, i) => x === b[i]);
+const evenDone = new WeakMap(); // point list -> [{ key, build }]
+const evenHit = o => evenDone.get(o.mesh.V)?.find(x => eq(x.key, evenKey(o)))?.build;
+const alike = (a, b) => a === b || a.length === b.length && a.every((f, i) => f.length === b[i].length && f.every((v, j) => v === b[i][j]));
+const alikeMap = (a, b) => a === b || a.size === b.size && [...a].every(([k, s]) => b.get(k) === s);
+function evened(o) {
+  if (!wantsEven(o)) return null; const hit = evenHit(o); if (hit) return hit; const l = views.get(o.id)?.last; polish();
+  return l && l.n === o.mesh.V.length && l.key[3] === o.shown && l.key[4] === o.from && alike(l.key[0], o.mesh.F) && alikeMap(l.key[1], o.mesh.C) && alikeMap(l.key[2], o.mesh.S) ? l.build : null;
+}
+let polishT, job = null;
+function polish(wait = 140) { clearTimeout(polishT); polishT = setTimeout(evenSome, wait); }
+function evenSome() {
+  if (drag || rect) return polish();
+  if (!job || !byId(job.o.id) || byId(job.o.id) !== job.o || job.V !== job.o.mesh.V || !eq(job.key, evenKey(job.o)) || !wantsEven(job.o)) {
+    const o = [cur, ...objs].find(o => o && byId(o.id) === o && !o.hidden && wantsEven(o) && !evenHit(o)); job = null; if (!o) return stats();
+    job = { o, V: o.mesh.V, key: evenKey(o), go: M.evenBuild(o.mesh, o.shown - 1, o.from) }; stats();
+  }
+  const t = performance.now(); let r; try { do r = job.go.next(); while (!r.done && performance.now() - t < 9); } catch (e) { console.error(e); r = { done: true, value: M.hexBuild(job.o.mesh, job.o.shown - 1, job.o.from) }; }
+  if (r.done) {
+    const { o, V, key } = job; job = null; const l = evenDone.get(V) || []; l.push({ key, build: r.value }); if (l.length > 6) l.shift(); evenDone.set(V, l);
+    const v = views.get(o.id); if (v) v.last = { key, n: V.length, build: r.value };
+    const s = upload(o, true); if (editing && o === cur) surf = s; else if (editing && !surf.build && opt.wasm) surf = upload(cur, true); // an object done by WebAssembly must be the last one it worked on
+    settle(); if ($('dkind').open) kindSheet();
+  }
+  polish(0);
+}
+const evening = l => l.some(o => !o.hidden && wantsEven(o) && !evenHit(o));
 function upload(o, force) {
   let v = views.get(o.id); if (!v) views.set(o.id, v = newView()); const k = keyOf(o); if (!force && k.every((x, i) => x === v.key[i])) return null;
-  const s = surfaceOf(o), r = s.update(o.mesh.V); v.key = k; v.tally = s.tally; v.nOdd = s.odd?.length || 0; v.nLess = s.nLess || 0; v.nF = s.nF; v.nTri = s.tri.length; v.nIso = s.iso.length;
+  const s = surfaceOf(o), r = s.update(o.mesh.V); v.key = k; v.build = s.build; v.tally = s.tally; v.nOdd = s.odd?.length || 0; v.nLess = s.nLess || 0; v.nF = s.nF; v.nTri = s.tri.length; v.nIso = s.iso.length;
   v.data = r.data.slice(); v.idx = s.tri.slice(); // WebAssembly reuses its memory for the next object, so keep copies for picking
   if (gl) { up(v.surf, r.data); up(v.tri, s.tri, gl.ELEMENT_ARRAY_BUFFER); up(v.iso, s.iso, gl.ELEMENT_ARRAY_BUFFER); if (s.odd) up(v.odd, s.odd, gl.ELEMENT_ARRAY_BUFFER); }
   return s;
@@ -162,11 +193,12 @@ function rebuild() {
 }
 function moved() { live = surf.update(cur.mesh.V).data; const v = views.get(cur.id); v.key = keyOf(cur); if (gl) up(v.surf, live); overlay(); }
 function settle() {
+  if (editing && wantsEven(cur) && !evenHit(cur)) polish();
   if (live) { views.get(cur.id).data = live.slice(); live = null; }
   let y = Infinity; for (const o of objs) { if (o.hidden) continue; const d = views.get(o.id).data, r = o.rot; for (let i = 0; i < d.length; i += 6) { const h = r[3] * d[i] + r[4] * d[i + 1] + r[5] * d[i + 2] + o.pos[1]; if (h < y) y = h; } }
   floorY = Number.isFinite(y) ? y : 0; grid(); stats(); paint();
 }
-const hexText = l => { const t = l.map(o => !o.hidden && views.get(o.id)?.tally).filter(Boolean); if (!t.length) return ''; const c = t.reduce((a, x) => a + x.cells, 0), odd = t.reduce((a, x) => a + x.odd, 0); return `${(c - odd).toLocaleString()} hexagons, ${odd ? odd + ' odd' : 'none odd'}`; };
+const hexText = l => { const t = l.map(o => !o.hidden && views.get(o.id)?.tally).filter(Boolean); if (!t.length) return ''; const c = t.reduce((a, x) => a + x.cells, 0), odd = t.reduce((a, x) => a + x.odd, 0); return `${(c - odd).toLocaleString()} hexagons, ${odd ? odd + ' odd' : 'none odd'}` + (evening(l) ? '. Evening out…' : ''); };
 function stats() {
   const n = l => l.reduce((a, o) => a + (o.hidden ? 0 : views.get(o.id)?.nF || 0), 0).toLocaleString(), l = chosen();
   if (editing) $('stats').textContent = `${cur.mesh.V.length} points, ${cur.mesh.F.length} faces` + (hexText([cur]) ? '. ' + hexText([cur]) : cur.shown ? `, ${n([cur])} smooth` : '') + (cur.shown < cur.level ? ` (held at ${cur.shown})` : '');
@@ -521,7 +553,7 @@ const T = {
   smooth: ['Relax', 'M3 15c4-9 6 3 9-3s5-6 9-3', () => edit('Relax', (m, i) => keepIds(M.relax(m, V_(m, mode, i)), i))],
   flatten: ['Flatten', 'M3 19h18M7 5v8M12 4v9M17 5v8M5 11l2 2 2-2M15 11l2 2 2-2', () => edit('Flatten', (m, i) => keepIds(M.flatten(m, bySide(V_(m, mode, i))), i))],
   flip: ['Flip sides', 'M4 12h16M8 8V3M6 5l2-2 2 2M16 16v5M14 19l2 2 2-2', () => { const ids = [...sel]; run('Flip', [], m => ({ m: M.flip(m), mode, ids })); }],
-  refine: ['Refine all', 'M3 3h18v18H3zM9 3v18M15 3v18M3 9h18M3 15h18', () => { if (cur.mesh.F.length > 3000) return toast('The cage is already very dense.'); const hex = cur.kind === 'hex', from = cur.from; if (hex) cur.from = 'faces'; run('Refine', [], m => { const r = hex ? M.hexMesh(m, from === 'faces' ? 2 : 1, from) : M.subdivided(m, 1); return { m: r, mode, ids: [] }; }); toast('The smooth shape is now the cage.'); }],
+  refine: ['Refine all', 'M3 3h18v18H3zM9 3v18M15 3v18M3 9h18M3 15h18', () => { if (cur.mesh.F.length > 3000) return toast('The cage is already very dense.'); const hex = cur.kind === 'hex', from = cur.from; if (hex) cur.from = 'faces'; run('Refine', [], m => { const r = hex ? M.hexMesh(m, from === 'faces' ? 2 : 1, from, cur.even) : M.subdivided(m, 1); return { m: r, mode, ids: [] }; }); toast('The smooth shape is now the cage.'); }],
   del: ['Delete', 'M5 7h14M10 4h4M7 7l1 13h8l1-13M10.500 11v5M13.500 11v5', () => edit('Delete', (m, i) => M.remove(m, mode, i))],
   separate: ['Separate', 'M4 8h8v12H4zM14 4h6v6h-6zM10 6l3-3', () => {
     const ids = withTwins([...sel]); if (ids.length === cur.mesh.F.length) return toast('That is the whole object already.'); const from = cur, name = uniq(cur.name), rest = new Set(ids);
@@ -542,7 +574,7 @@ const T = {
   obake: ['Make real', 'M12 3l8 4.500v9L12 21l-8-4.500v-9zM8.500 12l2.500 2.500 4.500-5', () => {
     const l = chosen(), total = l.reduce((a, o) => a + (views.get(o.id)?.nF || 0), 0); if (l.every(o => !o.shown)) return toast('Smoothing is at 0, so there is nothing to make real.');
     if (total > 8000) return toast('That would be too many faces to edit. Lower the smoothness first.');
-    act(() => { for (const o of l) { if (!o.shown) continue; o.mesh = o.kind === 'hex' ? M.hexMesh(o.mesh, o.shown, o.from) : M.subdivided(o.mesh, o.shown); o.level = o.kind === 'hex' ? 1 : 0; o.from = 'faces'; } }); toast('Every face you see is now a real face you can edit.');
+    act(() => { for (const o of l) { if (!o.shown) continue; o.mesh = o.kind === 'hex' ? M.hexMesh(o.mesh, o.shown, o.from, o.even, evenHit(o)) : M.subdivided(o.mesh, o.shown); o.level = o.kind === 'hex' ? 1 : 0; o.from = 'faces'; } }); toast('Every face you see is now a real face you can edit.');
   }],
   odel: ['Delete', 'M5 7h14M10 4h4M7 7l1 13h8l1-13M10.500 11v5M13.500 11v5', () => act(() => { objs = objs.filter(o => !picks.includes(o.id)); picks = []; })],
   oall: ['All', 'M4 4h16v16H4zM8 12l3 3 5-6', () => choose(objs.filter(o => !o.hidden).map(o => o.id))],
@@ -583,7 +615,7 @@ function ui() {
   document.querySelectorAll('#stagemode button').forEach(b => press(b, (b.dataset.s === 'edit') === editing));
   document.querySelectorAll('#modes button').forEach(b => press(b, b.dataset.m === mode)); document.querySelectorAll('#gizmos button').forEach(b => press(b, b.dataset.g === gizmo));
   document.querySelectorAll('#levels button').forEach(b => press(b, levelOf() === +b.dataset.l)); document.querySelectorAll('#finish button').forEach(b => press(b, +b.dataset.f === opt.finish));
-  document.querySelectorAll('.switch').forEach(b => b.setAttribute('aria-pressed', opt[b.dataset.o])); for (const k of ['sym', 'multi', 'box']) press($(k), opt[k]); bar(); tools();
+  document.querySelectorAll('.switch[data-o]').forEach(b => b.setAttribute('aria-pressed', opt[b.dataset.o])); for (const k of ['sym', 'multi', 'box']) press($(k), opt[k]); bar(); tools();
 }
 function bar() { $('undo').disabled = hi < 1; $('redo').disabled = hi >= hist.length - 1; $('name').textContent = docName; }
 $('levels').insertAdjacentHTML('beforeend', [0, 1, 2, 3, 4].map(l => `<button data-l="${l}" aria-label="Smoothness ${l}">${l}</button>`).join(''));
@@ -594,19 +626,22 @@ function setKind(kind, from) {
   for (const o of l) { if (kind === 'hex') o.from = pickFrom(o); o.kind = kind; if (kind === 'hex' && !o.level) o.level = 2; } rebuild(); commit(); ui(); kindSheet();
 }
 function kindSheet() {
-  const l = levelled(), k = kindOf(), hex = k === 'hex', f = new Set(l.map(o => o.from)), say = from => { const t = l.map(o => M.hexTally(o.mesh, from)), odd = t.reduce((a, x) => a + x.odd, 0), c = t.reduce((a, x) => a + x.cells, 0); return !c ? 'No cells fit' : odd ? `${odd} odd` : 'All hexagons'; };
-  document.querySelectorAll('#kinds button').forEach(b => press(b, b.dataset.k === k)); $('hexopts').hidden = !hex; if (!hex) return;
+  const l = levelled(), k = kindOf(), hex = k === 'hex', f = new Set(l.map(o => o.from)), say = from => { const t = l.map(o => M.hexTally(o.mesh, from)), odd = t.reduce((a, x) => a + x.odd, 0), c = t.reduce((a, x) => a + x.cells, 0); return !c ? 'No cells fit' : odd ? `starts with ${odd} odd` : 'starts all hexagons'; };
+  document.querySelectorAll('#kinds button').forEach(b => press(b, b.dataset.k === k)); $('hexopts').hidden = !hex; if (!hex) return; const even = l.every(o => o.even); $('even').setAttribute('aria-pressed', even);
+  const q = l.filter(o => !o.hidden && views.get(o.id)?.build?.rings.length).map(o => { const v = views.get(o.id); return EVEN.measure(v.build.run(o.mesh.V), v.build.rings); }), top = k => Math.max(...q.map(x => x[k]));
+  $('evenness').textContent = even && evening(l) ? 'Working…' : q.length ? `The big cells are about ${top('ratio').toFixed(1)} times the area of the small ones, and ${Math.round(top('skinny') * 100)}% of cells are skinny.` + (even && l.some(o => views.get(o.id)?.build?.thin) ? ' Some parts are thinner than one even cell here, so the plain pattern is kept. A higher smoothness fixes that.' : '') : '';
   document.querySelectorAll('#froms button').forEach(b => { press(b, f.size === 1 && f.has(b.dataset.f)); b.querySelector('small').textContent = say(b.dataset.f); });
 }
 $('kind').onclick = () => { if (!levelled().length) return toast('Add a shape first.'); kindSheet(); $('dkind').showModal(); };
 $('kinds').onclick = e => { const k = e.target.closest('button')?.dataset.k; if (k && k !== kindOf()) setKind(k); };
+$('even').onclick = () => { const l = levelled(), on = !l.every(o => o.even); endOp(); markSel(); for (const o of l) o.even = on; rebuild(); commit(); ui(); kindSheet(); };
 $('froms').onclick = e => { const f = e.target.closest('button')?.dataset.f; if (f) setKind('hex', f); };
 $('stagemode').onclick = e => { const m = e.target.closest('button')?.dataset.s; if (m === 'edit') enter(); else if (m) leave(); };
 $('who').onclick = () => { listObjects(); $('dobjs').showModal(); };
 $('modes').onclick = e => { const m = e.target.closest('button')?.dataset.m; if (m) setMode(m); };
 $('gizmos').onclick = e => { const g = e.target.closest('button')?.dataset.g; if (g) { gizmo = g; ui(); paint(); } };
 $('finish').onclick = e => { const f = e.target.dataset.f; if (f) { opt.finish = +f; ui(); paint(); view(); } };
-document.querySelectorAll('.switch').forEach(b => b.onclick = () => { opt[b.dataset.o] = !opt[b.dataset.o]; if (b.dataset.o === 'wasm') { rebuild(); engine(); } ui(); paint(); view(); });
+document.querySelectorAll('.switch[data-o]').forEach(b => b.onclick = () => { opt[b.dataset.o] = !opt[b.dataset.o]; if (b.dataset.o === 'wasm') { rebuild(); engine(); } ui(); paint(); view(); });
 $('undo').onclick = () => travel(-1); $('redo').onclick = () => travel(1); $('frame').onclick = frame;
 $('multi').onclick = () => { opt.multi = !opt.multi; ui(); if (opt.multi) toast('Taps now add to the selection.'); };
 $('box').onclick = () => { opt.box = !opt.box; ui(); if (opt.box) toast('Drag a box to select. Two fingers still move the view.'); };
@@ -644,12 +679,12 @@ addEventListener('keydown', e => {
 // ---------- models ----------
 const HEX = new Set(['soccer', 'hexring', 'honeycomb']), STARTS = { soccer: 'Soccer ball', hexring: 'Hex ring', honeycomb: 'Honeycomb', cube: 'Cube', ball: 'Ball', cylinder: 'Cylinder', plane: 'Sheet', torus: 'Ring', mug: 'Mug', jack: 'Jack', rocket: 'Rocket' };
 const store = { get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } } };
-let dt, vt; const packScene = () => ({ objects: objs.map(o => ({ n: o.name, p: o.pos, r: o.rot, l: o.level, h: o.hidden, t: o.kind, s: o.from, ...M.pack(o.mesh) })) });
+let dt, vt; const packScene = () => ({ objects: objs.map(o => ({ n: o.name, p: o.pos, r: o.rot, l: o.level, h: o.hidden, t: o.kind, s: o.from, e: o.even, ...M.pack(o.mesh) })) });
 // Models saved before objects existed hold one bare mesh.
 function readScene(d, name, level = 3) {
   const nums = (a, n) => Array.isArray(a) && a.length === n && a.every(Number.isFinite);
   if (!d.objects) return [make(M.unpack(d), name, [0, 0, 0], I3, level)];
-  return d.objects.map(o => ({ ...make(M.unpack(o), String(o.n || 'Object'), nums(o.p, 3) ? o.p : [0, 0, 0], nums(o.r, 9) ? tidy(o.r) : I3, [0, 1, 2, 3, 4].includes(o.l) ? o.l : 3), hidden: !!o.h, kind: o.t === 'hex' ? 'hex' : 'quad', from: o.s === 'points' ? 'points' : 'faces' }));
+  return d.objects.map(o => ({ ...make(M.unpack(o), String(o.n || 'Object'), nums(o.p, 3) ? o.p : [0, 0, 0], nums(o.r, 9) ? tidy(o.r) : I3, [0, 1, 2, 3, 4].includes(o.l) ? o.l : 3), hidden: !!o.h, kind: o.t === 'hex' ? 'hex' : 'quad', from: o.s === 'points' ? 'points' : 'faces', even: o.e !== false }));
 }
 const snapshot = () => ({ m: packScene(), edit: editing ? objs.indexOf(cur) : -1, at: picks.map(i => objs.indexOf(byId(i))), id: docId, name: docName, saved, cam, opt: { ...opt, multi: false, box: false } });
 function draft() { clearTimeout(dt); dt = setTimeout(() => store.set('subd-draft', snapshot()), 400); }
@@ -721,5 +756,5 @@ function start(kept) {
 new MutationObserver(theme).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] }); matchMedia('(prefers-color-scheme:dark)').addEventListener('change', theme);
 glc.addEventListener('webglcontextlost', e => e.preventDefault()); glc.addEventListener('webglcontextrestored', () => { setup(); ready = false; rebuild(); });
 const hot = self.claude?.hot; hot?.snapshot?.(snapshot); hot?.ready ? hot.ready(start) : start(hot?.data);
-self.subdTest = { get s() { return { mesh: cur?.mesh, objs, picks, editing, mode, sel: [...sel], opt, cam, hits, hi, n: hist.length, engine: fast() ? 'wasm' : 'js' }; }, project: p => { camera(); return project(p); } };
+self.subdTest = { get s() { return { mesh: cur?.mesh, objs, picks, editing, mode, sel: [...sel], opt, cam, hits, hi, n: hist.length, engine: fast() ? 'wasm' : 'js', busy: evening(objs), views, surf }; }, project: p => { camera(); return project(p); } };
 }
